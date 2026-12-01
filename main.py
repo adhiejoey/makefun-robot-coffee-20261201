@@ -1,59 +1,91 @@
-"""Copy the shipped tiny robot coffee buddy picture to the make.fun output directory.
+"""Tiny Robot Coffee Buddy — art-jam entry copier.
 
-The picture itself is pre-rendered and shipped in this repository as
-``entry.png``. This program does no image work at all: it only copies
-that file, byte for byte, to ``$MAKEFUN_OUTPUT_DIR/entry.png`` so the
-judge can see it. Only the Python standard library is used.
+The artwork ships pre-rendered as ``entry.png`` next to this script.
+Running this module copies that file, unchanged, into the directory
+named by the ``MAKEFUN_OUTPUT_DIR`` environment variable, under the
+same filename. Only the Python standard library is used.
 """
 
 import os
 import shutil
 import sys
-from pathlib import Path
 
 SOURCE_NAME = "entry.png"
 OUTPUT_NAME = "entry.png"
-MAX_BYTES = 1_048_576
+MAX_FILE_SIZE = 1024 * 1024
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
-def copy_picture(source: Path, destination: Path) -> None:
-    """Copy ``source`` to ``destination`` and prove the copy is exact.
+def script_folder():
+    """Return the directory holding this script and its artwork."""
+    return os.path.dirname(os.path.abspath(__file__))
 
-    Raises ``RuntimeError`` with a specific message when anything is off,
-    so the caller can report the failure instead of shipping a bad file.
+
+def validate_image(path):
+    """Check that *path* is a readable PNG within the size limit.
+
+    Returns the file size in bytes when the checks pass, otherwise
+    raises a ``ValueError`` describing the first problem found.
     """
-    if source.stat().st_size > MAX_BYTES:
-        raise RuntimeError(
-            f"shipped picture {source.name} is "
-            f"{source.stat().st_size} bytes, over the 1 MiB gate"
+    size = os.path.getsize(path)
+    if size <= 0:
+        raise ValueError("artwork file is empty: %s" % path)
+    if size > MAX_FILE_SIZE:
+        raise ValueError(
+            "artwork is %d bytes, over the %d byte limit" % (size, MAX_FILE_SIZE)
         )
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, destination)
-    if destination.stat().st_size != source.stat().st_size:
-        raise RuntimeError(
-            f"copied picture is {destination.stat().st_size} bytes but the "
-            f"source is {source.stat().st_size} bytes"
+    with open(path, "rb") as handle:
+        header = handle.read(len(PNG_SIGNATURE))
+        if header != PNG_SIGNATURE:
+            raise ValueError("artwork is not a PNG file: %s" % path)
+        chunk = handle.read(25)
+    if len(chunk) < 25 or chunk[4:8] != b"IHDR":
+        raise ValueError("artwork has no PNG header chunk: %s" % path)
+    width = int.from_bytes(chunk[8:12], "big")
+    height = int.from_bytes(chunk[12:16], "big")
+    if width > 1024 or height > 1024:
+        raise ValueError(
+            "artwork is %dx%d, over the 1024x1024 limit" % (width, height)
         )
+    return size
 
 
-def main() -> int:
-    source = Path(__file__).resolve().parent / SOURCE_NAME
-    output_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
-    if not output_dir:
-        print("MAKEFUN_OUTPUT_DIR is not set", file=sys.stderr)
+DEFAULT_OUTPUT_DIRNAME = "output"
+
+
+def resolve_output_dir():
+    """Pick the destination folder from the environment.
+
+    Falls back to an ``output`` folder beside this script when the
+    environment variable is missing, so a local run still works.
+    """
+    target = os.environ.get("MAKEFUN_OUTPUT_DIR", "")
+    if not target:
+        print(
+            "MAKEFUN_OUTPUT_DIR unset; using ./%s instead" % DEFAULT_OUTPUT_DIRNAME
+        )
+        return os.path.join(script_folder(), DEFAULT_OUTPUT_DIRNAME)
+    return target
+
+
+def main():
+    """Copy the artwork into the output directory and report success."""
+    source = os.path.join(script_folder(), SOURCE_NAME)
+    if not os.path.isfile(source):
+        print("missing artwork: %s" % source, file=sys.stderr)
         return 1
-    if not source.is_file():
-        print(f"missing shipped picture: {source}", file=sys.stderr)
-        return 1
-    destination = Path(output_dir) / OUTPUT_NAME
     try:
-        copy_picture(source, destination)
-    except RuntimeError as error:
-        print(f"entry copy failed: {error}", file=sys.stderr)
+        validate_image(source)
+    except (OSError, ValueError) as problem:
+        print("artwork failed validation: %s" % problem, file=sys.stderr)
         return 1
-    print(f"wrote {destination} ({destination.stat().st_size} bytes)")
+    destination_dir = resolve_output_dir()
+    os.makedirs(destination_dir, exist_ok=True)
+    destination = os.path.join(destination_dir, OUTPUT_NAME)
+    shutil.copyfile(source, destination)
+    print("wrote %s" % destination)
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())
